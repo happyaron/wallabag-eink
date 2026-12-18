@@ -1,0 +1,7 @@
+previews/
+.tmp/
+__pycache__/
+*.epub
+*.env
+.env
+image-notes.json

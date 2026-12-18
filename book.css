@@ -1,0 +1,18 @@
+/* Reflowable type inherits the reader's family, size, margins and colors. */
+body { margin: 0; line-height: 1.55; }
+h1, h2, .chapter { page-break-after: avoid; }
+h1 { font-size: 1.38em; line-height: 1.4; margin: .4em 0 .9em; padding-bottom: .6em; border-bottom: .07em solid; }
+h2 { font-size: 1.14em; line-height: 1.45; margin: 1.5em 0 .65em; }
+p { margin: 0 0 .38em; text-indent: 2em; text-align: justify; orphans: 2; widows: 2; }
+.notice { font-size: .9em; margin: 0 0 1em; padding-left: .85em; border-left: .15em solid; text-indent: 0; }
+.date { text-indent: 0; text-align: right; page-break-before: avoid; margin-bottom: 1em; }
+.end { text-align: center; text-indent: 0; margin-top: 1.2em; }
+figure { margin: 1em 0; text-align: center; text-indent: 0; page-break-inside: avoid; }
+img { width: 100%; max-width: 100%; height: auto; }
+figcaption { font-size: .9em; line-height: 1.4; margin-top: .35em; page-break-before: avoid; }
+.chapter { margin: .85em 0 .2em; }
+.photo img { width: 66%; }
+.seal img { width: 12%; }
+footer { margin-top: 2em; padding-top: .6em; border-top: 1px solid; font-size: .85em; text-align: right; }
+a { color: inherit; }
+h1 span { display: block; margin-top: .35em; font-size: .74em; font-weight: normal; }
