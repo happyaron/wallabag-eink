@@ -32,7 +32,7 @@ class BuildTests(unittest.TestCase):
         self.source = directory / "wallabag.epub"
         self.output = directory / "article.epub"
 
-    def write_export(self, url=SOURCE):
+    def write_export(self, url=SOURCE, before=""):
         with ZipFile(self.source, "w") as book:
             book.writestr(
                 "OEBPS/entry_cover.html",
@@ -41,7 +41,7 @@ class BuildTests(unittest.TestCase):
             )
             book.writestr(
                 "OEBPS/entry.html",
-                f'<html xmlns="{NS["x"]}"><body><section><section>'
+                f'<html xmlns="{NS["x"]}"><body><section><section>{before}'
                 '<p class="layout">开头<strong>重点</strong>和<em>强调</em>。</p>'
                 '<p><strong>（一）小节</strong></p>'
                 '<p><img src="assets/chart.png" alt="原图说明"/></p>'
@@ -143,3 +143,15 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected a WeChat article"):
             build(self.source, self.output, {})
         self.assertFalse(self.output.exists())
+
+    def test_existing_heading_ids_do_not_collide_with_generated_targets(self):
+        self.write_export(before='<h2 id="start">介绍</h2><p id="section-2">段落</p>')
+        build(self.source, self.output, {})
+        with ZipFile(self.output) as book:
+            article = ET.fromstring(book.read("EPUB/article.xhtml"))
+            nav = ET.fromstring(book.read("EPUB/nav.xhtml"))
+        ids = [node.get("id") for node in article.iter() if "id" in node.attrib]
+        self.assertEqual(len(ids), len(set(ids)))
+        targets = [a.get("href").split("#")[1] for a in nav.findall(".//x:a", NS)]
+        self.assertEqual(targets, [n.get("id") for n in article.iter()
+                                   if n.tag in {f'{{{NS["x"]}}}h1', f'{{{NS["x"]}}}h2'}])

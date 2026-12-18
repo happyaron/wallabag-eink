@@ -2,12 +2,15 @@
 import argparse
 import json
 import re
-import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+
+from PIL import Image
 
 XHTML = "http://www.w3.org/1999/xhtml"
 EPUB = "http://www.idpf.org/2007/ops"
@@ -46,7 +49,7 @@ def blocks(wrapper):
     if (wrapper.text or "").strip():
         raise ValueError("Text outside paragraphs needs review")
     for node in wrapper:
-        if node.tag == "section":
+        if node.tag in {"section", "div"}:
             yield from blocks(node)
         elif node.tag == "p" and node.find("img") is not None:
             yield from blocks(node)
@@ -57,13 +60,22 @@ def blocks(wrapper):
 
 
 def article(book, source, title, url, notes):
+    existing_ids = {n.get("id") for n in source.iter() if n.get("id")}
+
+    def new_id(name):
+        while name in existing_ids:
+            name = "_" + name
+        existing_ids.add(name)
+        return name
+
     html, body = page(title)
-    heading = ET.SubElement(body, "h1", id="start")
+    start = new_id("start")
+    heading = ET.SubElement(body, "h1", id=start)
     lead, dash, subtitle = title.partition("——")
     heading.text = lead
     if dash:
         ET.SubElement(heading, "span").text = dash + subtitle
-    toc = [("start", title)]
+    toc = [(start, title)]
     images = {}
     # Retain paragraph order and inline emphasis, but remove WeChat's layout wrappers.
     for node in blocks(source):
@@ -73,35 +85,45 @@ def article(book, source, title, url, notes):
             note = notes.get(Path(path).stem, {})
             role = note.get("role", "chart")
             label = note.get("label", node.get("alt", ""))
-            ext = Path(path).suffix
+            ext = Path(path).suffix.lower()
             if ext == ".webp":
                 # Use a core EPUB image type for older readers.
-                data = subprocess.run(["convert", "webp:-", "png:-"], input=data,
-                                      stdout=subprocess.PIPE, check=True).stdout
+                png = BytesIO()
+                with Image.open(BytesIO(data), formats=["WEBP"]) as image:
+                    image.save(png, format="PNG")
+                data = png.getvalue()
                 ext = ".png"
             name = f"images/{len(images)+1:02}{ext}"
             images[name] = data
             figure = ET.SubElement(body, "figure", {"class": role})
             if role == "chapter":
-                ident = f"section-{len(toc)}"
+                ident = new_id(f"section-{len(toc)}")
                 figure.set("id", ident)
                 toc.append((ident, label))
             ET.SubElement(figure, "img", src=name, alt=label)
             continue
 
-        if node.tag != "p" or any(n.tag not in {"p", "strong", "em", "br", "a"} for n in node.iter()):
+        if node.tag not in {"p", "h1", "h2", "h3", "h4"}:
             raise ValueError("Unsupported block in this export; review before conversion")
         for child in node.iter():
-            child.attrib.pop("class", None)
+            if child is not node and child.tag not in {
+                "strong", "em", "br", "a", "span", "b", "i", "u", "sup", "sub", "code", "s"
+            }:
+                raise ValueError("Unsupported inline element in this export")
+            for name in list(child.attrib):
+                if name not in {"href", "title", "id", "lang", "dir"}:
+                    del child.attrib[name]
         text = "".join(node.itertext()).strip()
         if not text:
             continue
-        if re.match(r"^（[一二三四五六七八九十]+）", text) and node.find("strong") is not None:
+        if node.tag != "p" or (re.match(r"^（[一二三四五六七八九十]+）", text)
+                                and node.find(".//strong") is not None):
             node.tag = "h2"
-            ident = f"section-{len(toc)}"
+            ident = node.get("id") or new_id(f"section-{len(toc)}")
             node.set("id", ident)
             toc.append((ident, text))
-        elif re.match(r"^图\s*\d+\s*[:：]", text) and body[-1].tag == "figure":
+        elif (re.match(r"^图\s*\d+\s*[:：]", text) and body[-1].tag == "figure"
+              and body[-1].find("figcaption") is None):
             node.tag = "figcaption"
             body[-1].append(node)
             body[-1].find("img").set("alt", text)
@@ -114,6 +136,8 @@ def article(book, source, title, url, notes):
             node.set("class", "end")
         body.append(node)
 
+    if len(body) == 1:
+        raise ValueError("Empty article")
     footer = ET.SubElement(body, "footer")
     ET.SubElement(footer, "a", href=url).text = "微信原文"
     return xml(html), images, toc
@@ -143,7 +167,7 @@ def build(src, dest, notes):
         meta = read_html(book, cover)
         title = meta.findtext("h1")
         url = meta.find(".//a").get("href")
-        if not url.startswith("https://mp.weixin.qq.com/"):
+        if not url.startswith(("https://mp.weixin.qq.com/", "http://mp.weixin.qq.com/")):
             raise ValueError("Expected a WeChat article")
         source = read_html(book, cover.removesuffix("_cover.html") + ".html")
         content, images, toc = article(book, source, title, url, notes)
@@ -162,7 +186,8 @@ def build(src, dest, notes):
     files = {"article.xhtml": content, "nav.xhtml": nav, "toc.ncx": ncx,
              "book.css": Path(__file__).with_name("book.css").read_bytes(), **images}
     types = {".xhtml": "application/xhtml+xml", ".ncx": "application/x-dtbncx+xml",
-             ".css": "text/css", ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg"}
+             ".css": "text/css", ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",
+             ".gif": "image/gif"}
     for path in files:
         p = Path(path)
         item = ET.SubElement(manifest, "item", id="i"+p.stem if p.parent.name == "images" else p.stem,
@@ -177,7 +202,22 @@ def build(src, dest, notes):
             out.writestr("EPUB/" + name, data)
 
 
+def filter_export():
+    """Process an authorized Wallabag export on anonymous files supplied by PHP."""
+    import resource
+    import signal
+
+    signal.alarm(25)
+    resource.setrlimit(resource.RLIMIT_AS, (384 * 1024**2,) * 2)
+    path = Path(__file__).with_name("image-notes.json")
+    notes = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    build(sys.stdin.buffer, sys.stdout.buffer, notes)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--filter"]:
+        filter_export()
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)

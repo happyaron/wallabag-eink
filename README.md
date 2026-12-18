@@ -8,7 +8,7 @@ to read the file.
 
 ## Local conversion
 
-Use Python 3.11+ and ImageMagick with WebP support. Enable **Download images locally**
+Use Python 3.11+ and Pillow with WebP support (Debian package `python3-pil`). Enable **Download images locally**
 in Wallabag before saving articles. The converter reads the existing EPUB offline.
 
 ```sh
