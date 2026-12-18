@@ -6,7 +6,9 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
+from itertools import pairwise
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
@@ -18,6 +20,8 @@ DC = "http://purl.org/dc/elements/1.1/"
 OPF = "http://www.idpf.org/2007/opf"
 NCX = "http://www.daisy.org/z3986/2005/ncx/"
 LANG = "zh-Hans"
+# Avoid forcing page breaks in short articles.
+MIN_CHAPTERED_CHARS = 3000
 CONTAINER = b"""<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
 <rootfiles><rootfile full-path="EPUB/book.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -68,7 +72,7 @@ def article(book, source, title, url, notes):
         existing_ids.add(name)
         return name
 
-    html, body = page(title)
+    body = ET.Element("body")
     start = new_id("start")
     heading = ET.SubElement(body, "h1", id=start)
     lead, dash, subtitle = title.partition("——")
@@ -140,10 +144,56 @@ def article(book, source, title, url, notes):
         raise ValueError("Empty article")
     footer = ET.SubElement(body, "footer")
     ET.SubElement(footer, "a", href=url).text = "微信原文"
-    return xml(html), images, toc
+    return body, images, toc
 
 
-def navigation(toc, uid):
+def chapter_starts(body, labels):
+    """Break before a heading only when the content on both sides warrants a page."""
+    starts = [0]
+    chars = sum(len("".join(p.itertext()).strip()) for p in body.findall("p"))
+    if chars < MIN_CHAPTERED_CHARS:
+        return starts
+
+    # Keep the title with the first chapter, and consecutive headings together.
+    has_content = False
+    for index, block in enumerate(body):
+        if block.get("id") in labels:
+            if has_content:
+                starts.append(index)
+                has_content = False
+        elif block.tag != "footer":
+            has_content = True
+    if not has_content and len(starts) > 1:
+        starts.pop()  # A trailing heading and source link do not need a page of their own.
+    return starts
+
+
+def chapter_documents(body, toc):
+    labels = dict(toc)
+    starts = chapter_starts(body, labels)
+    documents = {}
+    locations = {}
+    for i, (start, end) in enumerate(pairwise([*starts, len(body)])):
+        name = f"chapter-{i}.xhtml" if i else "article.xhtml"
+        html, chapter = page(labels[body[start].get("id")])
+        chapter.extend(body[start:end])
+        documents[name] = html
+        for element in chapter.iter():
+            if "id" in element.attrib:
+                locations[element.get("id")] = name
+
+    # Local links can point forwards or backwards across the new chapter files.
+    for name, html in documents.items():
+        for link in html.iter("a"):
+            href = link.get("href", "")
+            if href.startswith("#"):
+                target = locations.get(unquote(href[1:]))
+                if target and target != name:
+                    link.set("href", target + href)
+    return {name: xml(html) for name, html in documents.items()}, locations
+
+
+def navigation(toc, uid, locations):
     html, body = page("目录")
     nav = ET.SubElement(body, "nav", {"{%s}type" % EPUB: "toc"})
     ET.SubElement(nav, "h1").text = "目录"
@@ -153,7 +203,7 @@ def navigation(toc, uid):
     ET.SubElement(ET.SubElement(ncx, "docTitle"), "text").text = toc[0][1]
     points = ET.SubElement(ncx, "navMap")
     for i, (ident, title) in enumerate(toc, 1):
-        href = "article.xhtml#" + ident
+        href = locations[ident] + "#" + ident
         ET.SubElement(ET.SubElement(items, "li"), "a", href=href).text = title
         pt = ET.SubElement(points, "navPoint", id=ident, playOrder=str(i))
         ET.SubElement(ET.SubElement(pt, "navLabel"), "text").text = title
@@ -170,10 +220,11 @@ def build(src, dest, notes):
         if not url.startswith(("https://mp.weixin.qq.com/", "http://mp.weixin.qq.com/")):
             raise ValueError("Expected a WeChat article")
         source = read_html(book, cover.removesuffix("_cover.html") + ".html")
-        content, images, toc = article(book, source, title, url, notes)
+        body, images, toc = article(book, source, title, url, notes)
 
     uid = uuid.uuid5(uuid.NAMESPACE_URL, url).urn
-    nav, ncx = navigation(toc, uid)
+    documents, locations = chapter_documents(body, toc)
+    nav, ncx = navigation(toc, uid, locations)
     package = ET.Element("package", xmlns=OPF, version="3.0", **{"unique-identifier": "uid"})
     meta = ET.SubElement(package, "metadata")
     ET.SubElement(meta, "{%s}identifier" % DC, id="uid").text = uid
@@ -182,8 +233,9 @@ def build(src, dest, notes):
     ET.SubElement(meta, "meta", property="dcterms:modified").text = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     manifest = ET.SubElement(package, "manifest")
     spine = ET.SubElement(package, "spine", toc="toc")
-    ET.SubElement(spine, "itemref", idref="article")
-    files = {"article.xhtml": content, "nav.xhtml": nav, "toc.ncx": ncx,
+    for path in documents:
+        ET.SubElement(spine, "itemref", idref=Path(path).stem)
+    files = {**documents, "nav.xhtml": nav, "toc.ncx": ncx,
              "book.css": Path(__file__).with_name("book.css").read_bytes(), **images}
     types = {".xhtml": "application/xhtml+xml", ".ncx": "application/x-dtbncx+xml",
              ".css": "text/css", ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg",

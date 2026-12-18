@@ -21,7 +21,8 @@ $client->setAllowedGrantTypes(['password']);
 $em->persist($client);
 $articles = [];
 foreach ([
-    ['mp.weixin.qq.com', '<section><p>测试正文</p></section>'],
+    ['mp.weixin.qq.com', '<section><p>' . str_repeat('测试正文', 800)
+        . '</p><h2>第二节</h2><p>文章结尾</p></section>'],
     ['example.org', '<p>Other publisher</p>'],
     ['mp.weixin.qq.com', '<table><tr><td>Table</td></tr></table>'],
 ] as $index => [$host, $content]) {
@@ -53,6 +54,9 @@ def check(response, optimized):
         assert book.testzip() is None
         if optimized:
             assert "测试正文" in book.read("EPUB/article.xhtml").decode()
+            assert "文章结尾" in book.read("EPUB/chapter-1.xhtml").decode()
+            assert b'chapter-1.xhtml#' in book.read("EPUB/nav.xhtml")
+            assert b'chapter-1.xhtml#' in book.read("EPUB/toc.ncx")
             assert book.read("EPUB/book.css")
         else:
             assert "OEBPS/book.opf" in book.namelist()
