@@ -36,20 +36,6 @@ Reloading the original URL can lose content if WeChat serves a CAPTCHA.
   download directory and sync again. Save a copy of any annotations first,
   since the new chapter structure changes reading positions.
 
-## Chapter breaks and KOReader
-
-For articles with at least 3,000 characters of paragraph text, the converter
-starts a separate XHTML file at each recognized heading or labeled chapter
-image. The introduction stays with the title. If the article starts with a
-heading, its first chapter shares the title page. Consecutive headings stay
-together. Short articles and articles without chapter breaks remain continuous.
-Both tables of contents and internal links follow the new file boundaries.
-
-Each new file can start a new page. In return, KOReader can reflow just the
-current chapter after a font change. Its **Enable partial renderings** setting
-requires at least two content fragments and a working book cache. Even a
-multi-chapter book can be too small to cache.
-
 ## Try a local export
 
 Use Python 3.11+ with Pillow and WebP support (Debian package `python3-pil`).
@@ -70,17 +56,6 @@ text. The mappings depend on the filenames in that Wallabag installation.
 
 ```sh
 python3 wechat_epub.py --notes image-notes.json original.epub labeled.epub
-```
-
-### Optional KOReader rendering check
-
-Use a chaptered EPUB larger than 64 KiB. With the Linux release unpacked, run
-the following from its `lib/koreader` directory. Use an empty, writable directory
-for the test cache. The check loads the book, changes the font size and checks
-crengine's actual partial render count. Tested with KOReader v2026.07.1.
-
-```sh
-./luajit /path/to/wallabag-eink/tests/check_rendering.lua /path/to/test-cache /path/to/book.epub
 ```
 
 ## Build and test the server image

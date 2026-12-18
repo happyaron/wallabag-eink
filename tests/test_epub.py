@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_STORED, ZipFile
 
-from wechat_epub import MIN_CHAPTERED_CHARS, build
+from wechat_epub import build
 
 
 PNG = b64decode(
@@ -32,16 +32,7 @@ class BuildTests(unittest.TestCase):
         self.source = directory / "wallabag.epub"
         self.output = directory / "article.epub"
 
-    def write_export(self, url=SOURCE, before="", content=None):
-        if content is None:
-            content = (
-                '<p class="layout">开头<strong>重点</strong>和<em>强调</em>。</p>'
-                '<p><strong>（一）小节</strong></p>'
-                '<p><img src="assets/chart.png" alt="原图说明"/></p>'
-                '<p>图 1：合成图表</p>'
-                '<img src="assets/divider.png" alt="分隔图"/>'
-                '<p>结尾</p>'
-            )
+    def write_export(self, url=SOURCE, before=""):
         with ZipFile(self.source, "w") as book:
             book.writestr(
                 "OEBPS/entry_cover.html",
@@ -51,7 +42,12 @@ class BuildTests(unittest.TestCase):
             book.writestr(
                 "OEBPS/entry.html",
                 f'<html xmlns="{NS["x"]}"><body><section><section>{before}'
-                f'{content}</section></section></body></html>',
+                '<p class="layout">开头<strong>重点</strong>和<em>强调</em>。</p>'
+                '<p><strong>（一）小节</strong></p>'
+                '<p><img src="assets/chart.png" alt="原图说明"/></p>'
+                '<p>图 1：合成图表</p>'
+                '<img src="assets/divider.png" alt="分隔图"/>'
+                '<p>结尾</p></section></section></body></html>',
             )
             for stem in ("chart", "divider"):
                 book.writestr(f"OEBPS/assets/{stem}.png", PNG)
@@ -159,63 +155,3 @@ class BuildTests(unittest.TestCase):
         targets = [a.get("href").split("#")[1] for a in nav.findall(".//x:a", NS)]
         self.assertEqual(targets, [n.get("id") for n in article.iter()
                                    if n.tag in {f'{{{NS["x"]}}}h1', f'{{{NS["x"]}}}h2'}])
-
-    def read_chapters(self):
-        with ZipFile(self.output) as book:
-            opf = ET.fromstring(book.read("EPUB/book.opf"))
-            files = {e.get("id"): e.get("href") for e in opf.findall("opf:manifest/opf:item", NS)}
-            spine = [files[e.get("idref")] for e in opf.findall("opf:spine/opf:itemref", NS)]
-            self.assertEqual(len(set(spine)), len(spine))
-            pages = [ET.fromstring(book.read("EPUB/" + path)) for path in spine]
-            nav = ET.fromstring(book.read("EPUB/nav.xhtml"))
-            ncx = ET.fromstring(book.read("EPUB/toc.ncx"))
-            links = [a.get("href") for a in nav.findall(".//x:a", NS)]
-            self.assertEqual(links, [p.get("src") for p in ncx.findall(".//ncx:content", NS)])
-            for path, page in zip(spine, pages):
-                self.assertEqual(page.find("x:head/x:link", NS).get("href"), "book.css")
-                self.assertEqual(page.get("lang"), "zh-Hans")
-                for img in page.findall(".//x:img", NS):
-                    self.assertEqual(book.read("EPUB/" + img.get("src")), PNG)
-            for href in links:
-                target, ident = href.split("#")
-                self.assertIn(ident, [el.get("id") for el in pages[spine.index(target)].iter()])
-            self.assertEqual(list(dict.fromkeys(h.split("#")[0] for h in links)), spine)
-            return [p.find("x:body", NS) for p in pages]
-
-    def test_split_text_and_image_chapters_with_cross_references(self):
-        self.write_export(content=(
-            '<p id="intro"><a href="#end">前往结尾</a>' + '文' * MIN_CHAPTERED_CHARS + '</p>'
-            '<p><strong>（一）小节</strong></p>'
-            '<img src="assets/chart.png"/><p>图1：图表</p>'
-            '<img src="assets/divider.png"/>'
-            '<p id="end"><a href="#intro">返回</a><a href="#end">本节</a></p>'
-        ))
-        build(self.source, self.output, {"divider": {"role": "chapter", "label": "下一章"}})
-        intro, first, last = self.read_chapters()
-        self.assertEqual(intro.find(".//x:a", NS).get("href"), "chapter-2.xhtml#end")
-        self.assertEqual(first[0].tag, f'{{{NS["x"]}}}h2')
-        self.assertEqual(first.findtext("x:figure/x:figcaption", namespaces=NS), "图1：图表")
-        self.assertEqual(last[0].get("class"), "chapter")
-        self.assertEqual([a.get("href") for a in last.findall(".//x:a", NS)],
-                         ["article.xhtml#intro", "#end", SOURCE])
-        self.assertIsNone(intro.find("x:footer", NS))
-        self.assertIsNone(first.find("x:footer", NS))
-
-    def test_keep_title_and_adjacent_headings_with_content(self):
-        self.write_export(content=(
-            '<img src="assets/divider.png"/><p>' + '文' * MIN_CHAPTERED_CHARS + '</p>'
-            '<h2>章节</h2><h3>小节</h3><p>正文</p><h2>尾声</h2>'
-        ))
-        build(self.source, self.output, {"divider": {"role": "chapter", "label": "序章"}})
-        first, second = self.read_chapters()
-        self.assertEqual(first[1].get("class"), "chapter")
-        self.assertEqual(len(first.findtext("x:p", namespaces=NS)), MIN_CHAPTERED_CHARS)
-        self.assertEqual("".join(second.itertext()), "章节小节正文尾声微信原文")
-
-    def test_keep_unheaded_and_short_articles_in_one_document(self):
-        for content in ('<p>' + '文' * MIN_CHAPTERED_CHARS + '</p>',
-                        '<p>甲</p><h2>乙</h2><p>' + '文' * (MIN_CHAPTERED_CHARS - 2) + '</p>'):
-            self.write_export(content=content)
-            build(self.source, self.output, {})
-            self.assertEqual(len(self.read_chapters()), 1)
-            self.output.unlink()
